@@ -1,0 +1,25 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: hub-pipeline-
+  labels:
+    kueue.x-k8s.io/queue-name: hub-queue
+
+spec:
+  pipelineSpec:
+    tasks:
+      - name: echo
+        taskSpec:
+          steps:
+            - name: echo
+              image: registry.access.redhat.com/ubi9/ubi-minimal
+              script: |
+                #!/bin/bash
+                SECONDS=0              
+                # Check if current time is less than the end time
+                while [[ $SECONDS -lt 30 ]]; do
+                echo "Logging data : $SECONDS"
+                sleep 1
+                done
+                echo "Finished logging."
+                  
