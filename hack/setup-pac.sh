@@ -55,7 +55,7 @@ Examples:
 USAGE
 }
 
-CREATE_WEBHOOK=false
+CREATE_WEBHOOK=true
 SKIP_ONBOARD=false
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
@@ -213,15 +213,20 @@ if [[ "${CREATE_WEBHOOK}" == "true" ]]; then
 
   echo
   echo "Creating webhook on ${REPO_SLUG} -> ${WEBHOOK_URL}"
+  # -f/--raw-field, not -F/--field: -F interprets a leading '@' as "read this
+  # file", which would turn a secret or URL starting with '@' into a file
+  # read. -f always sends the value as a literal string. (--form-string is a
+  # curl flag; gh does not have it.) "active" uses -F so it is sent as a JSON
+  # boolean rather than the string "true".
   gh api "repos/${REPO_SLUG}/hooks" \
     --method POST \
     -f "name=web" \
     -F "active=true" \
     -f "events[]=push" \
     -f "events[]=pull_request" \
-    --form-string "config[url]=${WEBHOOK_URL}" \
+    -f "config[url]=${WEBHOOK_URL}" \
     -f "config[content_type]=json" \
-    --form-string "config[secret]=${WEBHOOK_SECRET}" \
+    -f "config[secret]=${WEBHOOK_SECRET}" \
     >/dev/null
   echo "Webhook created"
 else
