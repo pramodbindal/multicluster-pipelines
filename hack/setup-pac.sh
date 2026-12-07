@@ -30,12 +30,13 @@ Usage:
   its LocalQueue onto the spokes.
 
 Options:
-  --create-webhook   Also create the webhook on GitHub via the gh CLI.
-                     Off by default: it modifies the GitHub repository, not
-                     just the cluster. Without it the script prints the URL
-                     and secret to paste into the repo's webhook settings.
-  --skip-onboard     Do not create the namespace/LocalQueue on the clusters;
-                     set up PAC only.
+  --create-webhook    Create the webhook on GitHub via the gh CLI. This is
+                      the default; the flag is accepted for explicitness.
+  --no-create-webhook Do not touch GitHub. The script prints the payload URL
+                      and secret to paste into the repo's webhook settings
+                      instead.
+  --skip-onboard      Do not create the namespace/LocalQueue on the clusters;
+                      set up PAC only.
 
 Environment:
   PAC_NAMESPACE   Namespace for the Repository CR   (default: repo name)
@@ -44,6 +45,8 @@ Environment:
   SECRET_NAME     Secret holding the credentials    (default: github-webhook-config)
   GITHUB_TOKEN    GitHub token                      (default: `gh auth token`)
   WEBHOOK_SECRET  Webhook shared secret             (default: generated)
+  WEBHOOK_INSECURE_SSL  1 = skip TLS verification of the payload URL,
+                        0 = enforce it                   (default: 1)
   PAC_CONTROLLER_NS  Namespace of the PAC controller route (default: openshift-pipelines)
   LOCAL_QUEUE_NAME, HUB_CLUSTER_QUEUE, SPOKE_CLUSTER_QUEUE  see lib.sh
 
@@ -61,7 +64,8 @@ POSITIONAL=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)        usage; exit 0 ;;
-    --create-webhook) CREATE_WEBHOOK=true; shift ;;
+    --create-webhook)    CREATE_WEBHOOK=true; shift ;;
+    --no-create-webhook) CREATE_WEBHOOK=false; shift ;;
     --skip-onboard)   SKIP_ONBOARD=true; shift ;;
     --)               shift; POSITIONAL+=("$@"); break ;;
     -*)               echo "error: unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -140,6 +144,12 @@ fi
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 WEBHOOK_SECRET="${WEBHOOK_SECRET:-$(openssl rand -hex 20)}"
+
+# GitHub's insecure_ssl: "1" skips TLS verification of the payload URL, "0"
+# enforces it. Default 1 because the PAC controller route on a test cluster
+# is served by a self-signed cert that GitHub will not trust, so deliveries
+# fail outright with verification on. Set 0 once the route has a real cert.
+WEBHOOK_INSECURE_SSL="${WEBHOOK_INSECURE_SSL:-1}"
 
 echo
 echo "Creating namespace ${PAC_NAMESPACE}"
@@ -227,6 +237,7 @@ if [[ "${CREATE_WEBHOOK}" == "true" ]]; then
     -f "config[url]=${WEBHOOK_URL}" \
     -f "config[content_type]=json" \
     -f "config[secret]=${WEBHOOK_SECRET}" \
+    -f "config[insecure_ssl]=${WEBHOOK_INSECURE_SSL}" \
     >/dev/null
   echo "Webhook created"
 else
@@ -237,6 +248,7 @@ else
   echo " Payload URL  : ${WEBHOOK_URL:-<PAC controller route>}"
   echo " Content type : application/json"
   echo " Secret       : ${WEBHOOK_SECRET}"
+  echo " SSL verify   : $([[ "${WEBHOOK_INSECURE_SSL}" == "1" ]] && echo "disabled" || echo "enabled")"
   echo " Events       : push, pull_request"
   echo
   echo " Or re-run with --create-webhook to have gh do it."
