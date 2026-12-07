@@ -22,7 +22,7 @@ spec:
                 #!/bin/bash
                 SECONDS=0
                 # Run long enough to observe the workload on the spoke.
-                while [[ $SECONDS -lt 30 ]]; do
+                while [[ $SECONDS -lt 100 ]]; do
                   echo "Logging data : $SECONDS"
                   sleep 1
                 done
