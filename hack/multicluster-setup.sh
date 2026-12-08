@@ -31,8 +31,11 @@ Usage:
 Options:
   --fleet-manager <name>  Fleet manager for the hub. Supported: acm, none
                           (case-insensitive). Default: none.
+  --install-osp=<bool>    Subscribe the OpenShift Pipelines operator on the
+                          hub, from the custom catalog. Default: true.
+                          The bare flag means true.
   --create-webhook        Passed to setup-pac.sh: also create the webhook on
-                          GitHub. Off by default.
+                          GitHub.
   --skip-pac              Do not run setup-pac.sh. Nothing is onboarded for
                           Kueue either, since PAC drives that.
 
@@ -61,6 +64,8 @@ while [[ $# -gt 0 ]]; do
     -h|--help)          usage; exit 0 ;;
     --create-webhook)   PAC_ARGS+=(--create-webhook); shift ;;
     --skip-pac)         SETUP_PAC=false; shift ;;
+    --install-osp)      INSTALL_OSP=true; shift ;;
+    --install-osp=*)    INSTALL_OSP="${1#*=}"; shift ;;
     --fleet-manager)
       if [[ $# -lt 2 ]]; then
         echo "error: --fleet-manager requires a value" >&2
@@ -101,9 +106,11 @@ echo "Index image   : ${INDEX_IMAGE}"
 echo "Fleet manager : ${FLEET_MANAGER}"
 echo "Hub           : ${HUB_KUBECONFIG}"
 echo "Spokes        : ${SPOKE_KUBECONFIGS[*]}"
+echo "Install OSP   : ${INSTALL_OSP}"
 echo "Setup PAC     : ${SETUP_PAC}"
 
-"${SCRIPT_DIR}/hub-setup.sh" ${FLEET_MANAGER_ARGS[@]+"${FLEET_MANAGER_ARGS[@]}"} "${HUB_KUBECONFIG}"
+"${SCRIPT_DIR}/hub-setup.sh" ${FLEET_MANAGER_ARGS[@]+"${FLEET_MANAGER_ARGS[@]}"} \
+  "--install-osp=${INSTALL_OSP}" "${HUB_KUBECONFIG}"
 
 SPOKE_INDEX=1
 for SPOKE_KUBECONFIG in "${SPOKE_KUBECONFIGS[@]}"; do

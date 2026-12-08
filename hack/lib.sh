@@ -40,6 +40,12 @@ REPO_ROOT="$( cd "${HACK_DIR}/.." && pwd )"
 : "${ACM_IMPORT_TIMEOUT:=900}"
 : "${SPOKE_NAME_PREFIX:=spoke}"
 
+: "${INSTALL_OSP:=true}"
+: "${PIPELINES_PACKAGE:=openshift-pipelines-operator-rh}"
+: "${PIPELINES_OPERATOR_NAMESPACE:=openshift-operators}"
+: "${PIPELINES_CHANNEL:=}"
+: "${PIPELINES_TIMEOUT:=900}"
+
 : "${KUEUE_ENABLE:=true}"
 : "${KUEUE_ROLE:=Hub}"
 : "${KUEUE_PLUGIN_DEPLOYMENT:=pipelines-multikueue-plugin-controller}"
@@ -244,6 +250,93 @@ EOF
     echo "warning: ClusterQueue/${cluster_queue} does not exist on this cluster" >&2
     echo "warning: LocalQueue/${LOCAL_QUEUE_NAME} will stay inactive until it does" >&2
   fi
+}
+
+# ---------------------------------------------------------------------------
+# OpenShift Pipelines operator
+# ---------------------------------------------------------------------------
+
+# Resolve the channel from the packagemanifest that CATALOG_NAME serves.
+# Several catalogs can carry the same package, so filter by catalog label
+# rather than fetching the package by name and hoping for the right one.
+pipelines_resolve_channel() {
+  local kubeconfig=$1 channel
+
+  if [[ -n "${PIPELINES_CHANNEL}" ]]; then
+    echo "${PIPELINES_CHANNEL}"
+    return 0
+  fi
+
+  channel="$(oc --kubeconfig="${kubeconfig}" get packagemanifest \
+    -n "${MARKETPLACE_NS}" \
+    -l "catalog=${CATALOG_NAME}" \
+    --field-selector "metadata.name=${PIPELINES_PACKAGE}" \
+    -o jsonpath='{.items[0].status.defaultChannel}' 2>/dev/null || true)"
+
+  if [[ -z "${channel}" ]]; then
+    echo "error: could not resolve a channel for '${PIPELINES_PACKAGE}' in CatalogSource/${CATALOG_NAME}" >&2
+    echo "error: the catalog may still be starting; re-run, or set PIPELINES_CHANNEL explicitly" >&2
+    return 1
+  fi
+
+  echo "${channel}"
+}
+
+# Wait for OLM to finish rolling out the operator. Fatal: everything after
+# this (TektonConfig, Kueue, PAC) depends on the operator being up, and
+# failing here points at the real cause instead of a confusing later timeout.
+pipelines_wait_for_operator() {
+  local kubeconfig=$1
+  local deadline=$((SECONDS + PIPELINES_TIMEOUT))
+  local phase=""
+
+  echo "Waiting up to ${PIPELINES_TIMEOUT}s for the Pipelines operator to be ready"
+  while (( SECONDS < deadline )); do
+    phase="$(oc --kubeconfig="${kubeconfig}" get csv -n "${PIPELINES_OPERATOR_NAMESPACE}" \
+      -o jsonpath="{.items[?(@.spec.displayName=='Red Hat OpenShift Pipelines')].status.phase}" 2>/dev/null || true)"
+
+    if [[ "${phase}" == *Succeeded* ]] && \
+       oc --kubeconfig="${kubeconfig}" get crd tektonconfigs.operator.tekton.dev >/dev/null 2>&1; then
+      echo "Pipelines operator is ready"
+      return 0
+    fi
+    sleep 10
+  done
+
+  echo "error: Pipelines operator not ready after ${PIPELINES_TIMEOUT}s (last CSV phase: ${phase:-unknown})" >&2
+  echo "error: check: oc get csv,sub,installplan -n ${PIPELINES_OPERATOR_NAMESPACE}" >&2
+  return 1
+}
+
+# Subscribe the Pipelines operator from the custom catalog. No OperatorGroup
+# is created: openshift-operators ships with a global one, and adding a
+# second would break every operator in that namespace.
+install_pipelines_operator() {
+  local kubeconfig=$1 channel
+
+  if [[ "${INSTALL_OSP}" != "true" ]]; then
+    echo "note: Pipelines operator install skipped (INSTALL_OSP=${INSTALL_OSP})"
+    return 0
+  fi
+
+  channel="$(pipelines_resolve_channel "${kubeconfig}")"
+
+  echo "Subscribing ${PIPELINES_PACKAGE} (channel: ${channel}, source: ${CATALOG_NAME}, namespace: ${PIPELINES_OPERATOR_NAMESPACE})"
+  oc --kubeconfig="${kubeconfig}" apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: ${PIPELINES_PACKAGE}
+  namespace: ${PIPELINES_OPERATOR_NAMESPACE}
+spec:
+  name: ${PIPELINES_PACKAGE}
+  channel: ${channel}
+  source: ${CATALOG_NAME}
+  sourceNamespace: ${MARKETPLACE_NS}
+  installPlanApproval: Automatic
+EOF
+
+  pipelines_wait_for_operator "${kubeconfig}"
 }
 
 # ---------------------------------------------------------------------------
