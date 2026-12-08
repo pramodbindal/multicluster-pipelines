@@ -22,7 +22,15 @@ REPO_ROOT="$( cd "${HACK_DIR}/.." && pwd )"
 : "${SPOKE_DIR:=${CONFIG_DIR}/spoke}"
 
 : "${VERSION:=nightly}"
-: "${INDEX_IMAGE:=quay.io/openshift-pipeline/pipelines-index-4.22:${VERSION}}"
+: "${INDEX_IMAGE_REPO:=quay.io/openshift-pipeline/pipelines-index-4.22}"
+# Remember whether the caller pinned an index image, so set_version below knows
+# not to overwrite it.
+if [[ -n "${INDEX_IMAGE:-}" ]]; then
+  INDEX_IMAGE_EXPLICIT=true
+else
+  INDEX_IMAGE_EXPLICIT=false
+fi
+: "${INDEX_IMAGE:=${INDEX_IMAGE_REPO}:${VERSION}}"
 : "${CATALOG_NAME:=custom-operators}"
 : "${IDMS_NAME:=pipelines-mirror}"
 : "${CATALOG_TIMEOUT:=300}"
@@ -46,6 +54,14 @@ REPO_ROOT="$( cd "${HACK_DIR}/.." && pwd )"
 : "${PIPELINES_CHANNEL:=}"
 : "${PIPELINES_TIMEOUT:=900}"
 
+# The Kueue operator and its singleton Kueue CR are installed by something
+# else (the operator catalog, a cluster admin, the MultiKueue plugin). These
+# scripts only wait for them.
+: "${KUEUE_WAIT:=true}"
+: "${KUEUE_NAMESPACE:=openshift-kueue-operator}"
+: "${KUEUE_CR_NAME:=cluster}"
+: "${KUEUE_WAIT_TIMEOUT:=900}"
+
 : "${KUEUE_ENABLE:=true}"
 : "${KUEUE_ROLE:=Hub}"
 : "${KUEUE_PLUGIN_DEPLOYMENT:=pipelines-multikueue-plugin-controller}"
@@ -63,6 +79,75 @@ REPO_ROOT="$( cd "${HACK_DIR}/.." && pwd )"
 : "${SPOKE_CLUSTER_QUEUE:=cluster-queue}"
 
 MARKETPLACE_NS=openshift-marketplace
+
+# ---------------------------------------------------------------------------
+# Option parsing
+# ---------------------------------------------------------------------------
+#
+# Every named option in these scripts takes a value, in either form:
+#
+#   --name value      --name=value
+#
+# There are no bare flags, not even for booleans: those take true or false, so
+# a caller can always override a default in one direction or the other without
+# having to remember which way round the flag reads. The two helpers below are
+# what the case arms use:
+#
+#   --name)   NAME="$(opt_value "$1" ${2+"$2"})" || exit 1; shift 2 ;;
+#   --name=*) NAME="$(opt_value_eq "$1")" || exit 1; shift ;;
+#
+# The `|| exit 1` is required: a bare `exit` inside a command substitution only
+# ends the substitution's subshell, so the caller has to act on the status.
+
+# Value for the "--name value" form. $2 is passed as ${2+"$2"} so a missing
+# value arrives as the empty string instead of tripping set -u.
+opt_value() {
+  local flag=$1 value=${2:-}
+
+  if [[ -z "${value}" ]]; then
+    echo "error: ${flag} requires a value: ${flag} <value> or ${flag}=<value>" >&2
+    return 1
+  fi
+
+  printf '%s' "${value}"
+}
+
+# Value for the "--name=value" form.
+opt_value_eq() {
+  local arg=$1
+  opt_value "${arg%%=*}" "${arg#*=}"
+}
+
+# Reject anything but true/false for the boolean options, naming the flag so
+# the message is useful whichever form it was given in.
+require_bool() {
+  local flag=$1 value=$2
+
+  case "${value}" in
+    true|false) return 0 ;;
+    *)
+      echo "error: ${flag} must be true or false, got: ${value}" >&2
+      return 1
+      ;;
+  esac
+}
+
+# Set the OSP release after lib.sh has been sourced, i.e. from a command-line
+# flag, and re-derive the index image tag from it. An INDEX_IMAGE that the
+# caller set explicitly wins and is left alone. VERSION is exported so the
+# scripts this one calls pick the same release up.
+set_version() {
+  VERSION=$1
+  export VERSION
+
+  if [[ "${INDEX_IMAGE_EXPLICIT}" == "true" ]]; then
+    echo "note: INDEX_IMAGE is set explicitly, keeping ${INDEX_IMAGE} for release ${VERSION}" >&2
+    return 0
+  fi
+
+  INDEX_IMAGE="${INDEX_IMAGE_REPO}:${VERSION}"
+  export INDEX_IMAGE
+}
 
 # ---------------------------------------------------------------------------
 # Preconditions
@@ -217,7 +302,60 @@ apply_manifests() {
   fi
 
   echo "Applying manifests from ${dir}"
+  wait_for_kueue "${kubeconfig}"
   oc --kubeconfig="${kubeconfig}" apply -f "${dir}"
+}
+
+# ---------------------------------------------------------------------------
+# Kueue readiness
+# ---------------------------------------------------------------------------
+
+# Wait until Kueue is usable on a cluster. Creates nothing: the operator and
+# the singleton Kueue CR come from elsewhere, this only blocks until they are
+# there. Without it, applying config/spoke races the CRDs and fails with
+# "no matches for kind ResourceFlavor".
+#
+# Three things have to line up, and they appear in this order:
+#   1. kueue.operator.openshift.io CRD  -> the operator is installed
+#   2. Kueue/<name>                     -> someone asked for a Kueue
+#   3. clusterqueues.kueue.x-k8s.io CRD -> the operator has deployed Kueue
+#
+# Fatal on timeout: the manifests applied straight after cannot work without
+# these, and failing here names the actual cause.
+wait_for_kueue() {
+  local kubeconfig=$1
+  local deadline=$((SECONDS + KUEUE_WAIT_TIMEOUT))
+  local have_operator=false have_cr=false have_crds=false
+
+  if [[ "${KUEUE_WAIT}" != "true" ]]; then
+    echo "note: not waiting for Kueue (KUEUE_WAIT=${KUEUE_WAIT})"
+    return 0
+  fi
+
+  echo "Waiting up to ${KUEUE_WAIT_TIMEOUT}s for the Kueue operator and Kueue/${KUEUE_CR_NAME}"
+  while (( SECONDS < deadline )); do
+    have_operator=false; have_cr=false; have_crds=false
+
+    oc --kubeconfig="${kubeconfig}" get crd kueues.kueue.openshift.io >/dev/null 2>&1 && have_operator=true
+    if [[ "${have_operator}" == "true" ]]; then
+      oc --kubeconfig="${kubeconfig}" get kueue "${KUEUE_CR_NAME}" >/dev/null 2>&1 && have_cr=true
+    fi
+    oc --kubeconfig="${kubeconfig}" get crd clusterqueues.kueue.x-k8s.io >/dev/null 2>&1 && have_crds=true
+
+    if [[ "${have_operator}" == "true" && "${have_cr}" == "true" && "${have_crds}" == "true" ]]; then
+      echo "Kueue is ready (operator installed, Kueue/${KUEUE_CR_NAME} present, CRDs served)"
+      return 0
+    fi
+    sleep 10
+  done
+
+  echo "error: Kueue not ready after ${KUEUE_WAIT_TIMEOUT}s" >&2
+  echo "error:   kueue operator CRD : ${have_operator}" >&2
+  echo "error:   Kueue/${KUEUE_CR_NAME}        : ${have_cr}" >&2
+  echo "error:   kueue.x-k8s.io CRDs : ${have_crds}" >&2
+  echo "error: these scripts do not create them; install the Kueue operator and" >&2
+  echo "error: its Kueue CR on this cluster, or set KUEUE_WAIT=false to skip" >&2
+  return 1
 }
 
 # ---------------------------------------------------------------------------

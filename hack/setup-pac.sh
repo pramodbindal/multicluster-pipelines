@@ -22,21 +22,22 @@ source "${SCRIPT_DIR}/lib.sh"
 usage() {
   cat <<'USAGE'
 Usage:
-  setup-pac.sh [--create-webhook] [hub-kubeconfig] [spoke-kubeconfig ...]
+  setup-pac.sh [options] [hub-kubeconfig] [spoke-kubeconfig ...]
 
   The hub kubeconfig is optional: with no arguments the script falls back to
   $KUBECONFIG, so an already-selected hub context just works. Any further
   arguments are spoke kubeconfigs, used only to mirror the PAC namespace and
   its LocalQueue onto the spokes.
 
+Every option takes a value, as --name value or --name=value.
+
 Options:
-  --create-webhook    Create the webhook on GitHub via the gh CLI. This is
-                      the default; the flag is accepted for explicitness.
-  --no-create-webhook Do not touch GitHub. The script prints the payload URL
-                      and secret to paste into the repo's webhook settings
-                      instead.
-  --skip-onboard      Do not create the namespace/LocalQueue on the clusters;
-                      set up PAC only.
+  --create-webhook <bool>  true: create the webhook on GitHub via the gh CLI.
+                           false: do not touch GitHub, print the payload URL
+                           and secret to paste into the repo's webhook
+                           settings instead. Default: true.
+  --skip-onboard <bool>    true: do not create the namespace/LocalQueue on the
+                           clusters, set up PAC only. Default: false.
 
 Environment:
   PAC_NAMESPACE   Namespace for the Repository CR   (default: repo name)
@@ -53,7 +54,8 @@ Environment:
 Examples:
   setup-pac.sh ~/kube/hub ~/kube/spoke1 ~/kube/spoke2
   setup-pac.sh                      # uses $KUBECONFIG, hub only
-  setup-pac.sh --create-webhook ~/kube/hub ~/kube/spoke1
+  setup-pac.sh --create-webhook=false ~/kube/hub ~/kube/spoke1
+  setup-pac.sh --skip-onboard true ~/kube/hub
   PAC_NAMESPACE=my-ci setup-pac.sh ~/kube/hub ~/kube/spoke1
 USAGE
 }
@@ -63,16 +65,20 @@ SKIP_ONBOARD=false
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -h|--help)        usage; exit 0 ;;
-    --create-webhook)    CREATE_WEBHOOK=true; shift ;;
-    --no-create-webhook) CREATE_WEBHOOK=false; shift ;;
-    --skip-onboard)   SKIP_ONBOARD=true; shift ;;
-    --)               shift; POSITIONAL+=("$@"); break ;;
-    -*)               echo "error: unknown option: $1" >&2; usage >&2; exit 1 ;;
-    *)                POSITIONAL+=("$1"); shift ;;
+    -h|--help)          usage; exit 0 ;;
+    --create-webhook)   CREATE_WEBHOOK="$(opt_value "$1" ${2+"$2"})" || exit 1; shift 2 ;;
+    --create-webhook=*) CREATE_WEBHOOK="$(opt_value_eq "$1")" || exit 1; shift ;;
+    --skip-onboard)     SKIP_ONBOARD="$(opt_value "$1" ${2+"$2"})" || exit 1; shift 2 ;;
+    --skip-onboard=*)   SKIP_ONBOARD="$(opt_value_eq "$1")" || exit 1; shift ;;
+    --)                 shift; POSITIONAL+=("$@"); break ;;
+    -*)                 echo "error: unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *)                  POSITIONAL+=("$1"); shift ;;
   esac
 done
 set -- ${POSITIONAL[@]+"${POSITIONAL[@]}"}
+
+require_bool --create-webhook "${CREATE_WEBHOOK}" || exit 1
+require_bool --skip-onboard "${SKIP_ONBOARD}" || exit 1
 
 # First positional is the hub; anything after it is a spoke. With none at all,
 # fall back to whatever hub the caller already has selected.
@@ -217,7 +223,7 @@ if [[ "${CREATE_WEBHOOK}" == "true" ]]; then
     exit 1
   fi
   if ! command -v gh >/dev/null 2>&1; then
-    echo "error: --create-webhook needs the gh CLI" >&2
+    echo "error: --create-webhook=true needs the gh CLI" >&2
     exit 1
   fi
 
@@ -251,7 +257,7 @@ else
   echo " SSL verify   : $([[ "${WEBHOOK_INSECURE_SSL}" == "1" ]] && echo "disabled" || echo "enabled")"
   echo " Events       : push, pull_request"
   echo
-  echo " Or re-run with --create-webhook to have gh do it."
+  echo " Or re-run with --create-webhook=true to have gh do it."
 fi
 
 echo
@@ -262,7 +268,7 @@ oc_hub get repository -n "${PAC_NAMESPACE}"
 # every cluster, so hand it to the same script the main setup uses.
 if [[ "${SKIP_ONBOARD}" == "true" ]]; then
   echo
-  echo "note: --skip-onboard given, not creating the Kueue namespace/LocalQueue"
+  echo "note: --skip-onboard=true given, not creating the Kueue namespace/LocalQueue"
   echo "note: run it yourself with:"
   echo "      hack/onboard-namespace.sh ${PAC_NAMESPACE} <hub-kubeconfig> <spoke-kubeconfig> ..."
 else
