@@ -1,0 +1,29 @@
+---
+# Submit this on the HUB cluster. Kueue admits it against the LocalQueue
+# below, and because that queue's ClusterQueue carries a MultiKueue
+# AdmissionCheck, the workload is dispatched to a spoke cluster for
+# execution. The pod never runs on the hub.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: multikueue-pipeline-
+  namespace: "sample-multikueue"
+  labels:
+    app: test
+spec:
+  pipelineSpec:
+    tasks:
+      - name: echo
+        taskSpec:
+          steps:
+            - name: echo
+              image: registry.access.redhat.com/ubi9/ubi-minimal
+              script: |
+                #!/bin/bash
+                SECONDS=0
+                # Run long enough to observe the workload on the spoke.
+                while [[ $SECONDS -lt 100 ]]; do
+                  echo "Logging data : $SECONDS"
+                  sleep 1
+                done
+                echo "Finished logging."
