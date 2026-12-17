@@ -85,9 +85,14 @@ spec:
                   - serviceAccountToken:
                       path: token
                       expirationSeconds: 3600
-                      # Replace YOUR_PROJECT_NUMBER with the number output by setup_openshift_gcp_wif.sh
-                      # audience: "https://iam.googleapis.com/projects/YOUR_PROJECT_NUMBER/locations/global/workloadIdentityPools/openshift-tekton-pool/providers/openshift-oidc-provider"
-                      audience: "https://iam.googleapis.com/projects/272779626560/locations/global/workloadIdentityPools/openshift-tekton-pool/providers/openshift-oidc-provider"
-#            - name: gcp-wif-config
-#              configMap:
-#                name: gcp-wif-config
+                      # Static fleet-wide audience, identical on every cluster
+                      # and in every GCP project. Must match the --audience
+                      # of hack/setup_wif.sh. Not a provider resource name: those
+                      # embed a project number, which would stop this run from
+                      # being dispatched to a spoke in another project.
+                      audience: "multicluster-pipelines-wif"
+            # Written per cluster by hack/setup_wif.sh. Routes the STS exchange
+            # to that cluster's own OIDC provider.
+            - name: gcp-wif-config
+              configMap:
+                name: gcp-wif-config
