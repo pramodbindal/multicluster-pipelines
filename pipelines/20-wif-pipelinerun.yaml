@@ -1,0 +1,93 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: wif-gcs-upload-run-
+spec:
+#  taskRunTemplate:
+#    serviceAccountName: tekton-gcs-sa
+  params:
+    - name: bucket-url
+      value: "gs://tekton-caches/releases/"
+  workspaces:
+    - name: shared-workspace
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+  pipelineSpec:
+    workspaces:
+      - name: shared-workspace
+    params:
+      - name: bucket-url
+        type: string
+    tasks:
+      - name: create-artifact
+        workspaces:
+          - name: output
+            workspace: shared-workspace
+        taskSpec:
+          workspaces:
+            - name: output
+          steps:
+            - name: package
+              image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                echo "Build artifact created at $(date)" > "$(workspaces.output.path)/artifact.txt"
+
+      - name: upload-to-gcs
+        runAfter:
+          - create-artifact
+        workspaces:
+          - name: artifacts
+            workspace: shared-workspace
+        params:
+          - name: bucket-url
+            value: "$(params.bucket-url)"
+        taskSpec:
+          workspaces:
+            - name: artifacts
+          params:
+            - name: bucket-url
+              type: string
+          steps:
+            - name: gcloud-upload
+              image: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
+              env:
+                - name: GOOGLE_APPLICATION_CREDENTIALS
+                  value: /var/run/secrets/gcp-wif/gcp-wif-config.json
+                - name: CLOUDSDK_CONFIG
+                  value: /tmp/gcloud
+              volumeMounts:
+                - name: gcp-wif-token
+                  mountPath: /var/run/secrets/gcp-wif/token
+                  subPath: token
+                  readOnly: true
+                - name: gcp-wif-config
+                  mountPath: /var/run/secrets/gcp-wif/gcp-wif-config.json
+                  subPath: gcp-wif-config.json
+                  readOnly: true
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                gcloud auth login --cred-file="${GOOGLE_APPLICATION_CREDENTIALS}"
+                gcloud storage cp "$(workspaces.artifacts.path)/*" "$(params.bucket-url)"
+                sleep 30
+          volumes:
+            - name: gcp-wif-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                      # Replace YOUR_PROJECT_NUMBER with the number output by setup_openshift_gcp_wif.sh
+                      # audience: "https://iam.googleapis.com/projects/YOUR_PROJECT_NUMBER/locations/global/workloadIdentityPools/openshift-tekton-pool/providers/openshift-oidc-provider"
+                      audience: "https://iam.googleapis.com/projects/272779626560/locations/global/workloadIdentityPools/openshift-tekton-pool/providers/openshift-oidc-provider"
+#            - name: gcp-wif-config
+#              configMap:
+#                name: gcp-wif-config
