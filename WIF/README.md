@@ -175,7 +175,7 @@ gcloud iam workload-identity-pools providers create-oidc openshift-oidc-provider
   --display-name="OpenShift OIDC Provider" \
   --issuer-uri="https://kubernetes.default.svc" \
   --allowed-audiences="${AUDIENCE}" \
-  --attribute-mapping="google.subject=assertion.sub,attribute.namespace=assertion['kubernetes.io']['namespace']" \
+  --attribute-mapping="google.subject=assertion.sub" \
   --attribute-condition="assertion.sub == 'system:serviceaccount:tekton-caches:pipeline'" \
   --jwk-json-path=./wif-manifests/jwks.json
 ```
@@ -214,12 +214,9 @@ gcloud storage buckets add-iam-policy-binding "gs://tekton-caches" \
   --role="roles/storage.objectUser"
 ```
 
-To grant a whole namespace rather than one ServiceAccount, use the mapped
-`attribute.namespace` with a principal **set**:
-
-```
-principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/openshift-tekton-pool/attribute.namespace/tekton-caches
-```
+The `sub` claim already carries the namespace — it is
+`system:serviceaccount:<namespace>:<serviceaccount>` — so binding the exact
+subject is enough. Nothing here depends on a separate namespace attribute.
 
 ### 2.6 Generate the credential configuration
 

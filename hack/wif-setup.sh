@@ -19,7 +19,7 @@ PUB_KEY="${OUT_DIR}/sa-signer.pub"
 JWKS_FILE="${OUT_DIR}/jwks.json"
 CRED_CONFIG="${OUT_DIR}/gcp-wif-config.json"
 
-ATTRIBUTE_MAPPING="google.subject=assertion.sub,attribute.namespace=assertion['kubernetes.io']['namespace']"
+ATTRIBUTE_MAPPING="google.subject=assertion.sub"
 ATTRIBUTE_CONDITION="assertion.sub == 'system:serviceaccount:${OCP_PROJECT}:${SPOKE_SA_NAME}'"
 # ==============================================================================
 

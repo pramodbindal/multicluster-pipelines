@@ -21,7 +21,7 @@ mkdir -p "${WORK_DIR}"
 JWKS_FILE="${WORK_DIR}/jwks.json"
 CRED_CONFIG="${WORK_DIR}/gcp-wif-config.json"
 
-ATTRIBUTE_MAPPING="google.subject=assertion.sub,attribute.namespace=assertion['kubernetes.io']['namespace']"
+ATTRIBUTE_MAPPING="google.subject=assertion.sub"
 ATTRIBUTE_CONDITION="assertion.sub.startsWith('system:serviceaccount:')"
 # ==============================================================================
 
